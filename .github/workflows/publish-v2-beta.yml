@@ -312,16 +312,18 @@ jobs:
           pushed_id="$(docker image inspect --format '{{.Id}}' "$target_ref")"
           repo_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$target_ref")"
           remote_manifest="$(docker manifest inspect -v "$target_ref")"
-          remote_config_digest="$(printf '%s' "$remote_manifest" | python3 -c '
+          read -r remote_config_digest remote_descriptor_digest < <(printf '%s' "$remote_manifest" | python3 -c '
           import json, sys
           data = json.load(sys.stdin)
           if isinstance(data, list):
               data = data[0]
-          manifest = data.get("Descriptor") and data.get("SchemaV2Manifest") or data
-          print((manifest.get("config") or {}).get("digest", ""))
-          ')"
-          if [ "$pushed_id" != "$expected_id" ] || [ -z "$repo_digest" ] || [ "$remote_config_digest" != "$expected_id" ]; then
-            echo "Pushed image verification failed: pushed_id=$pushed_id remote_config_digest=$remote_config_digest expected_id=$expected_id digest=$repo_digest" >&2
+          manifest = data.get("SchemaV2Manifest") or data.get("OCIManifest") or data
+          cfg_digest = (manifest.get("config") or {}).get("digest", "")
+          desc_digest = (data.get("Descriptor") or {}).get("digest", "")
+          print(cfg_digest, desc_digest)
+          ')
+          if [ "$pushed_id" != "$expected_id" ] || [ -z "$repo_digest" ] || [ -z "$remote_config_digest" ] || { [ "$remote_config_digest" != "$expected_id" ] && [ "$remote_descriptor_digest" != "$expected_id" ]; }; then
+            echo "Pushed image verification failed: pushed_id=$pushed_id remote_config_digest=$remote_config_digest remote_descriptor_digest=$remote_descriptor_digest expected_id=$expected_id digest=$repo_digest" >&2
             exit 1
           fi
           {
@@ -330,4 +332,5 @@ jobs:
             echo "Image ID: $pushed_id"
             echo "Manifest Digest: $repo_digest"
             echo "Remote Config Digest: $remote_config_digest"
+            echo "Remote Descriptor Digest: $remote_descriptor_digest"
           } | tee -a "$GITHUB_STEP_SUMMARY"
