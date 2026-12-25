@@ -199,7 +199,7 @@ jobs:
           output-file: /tmp/seedrelay-v2-sbom.spdx.json
 
       - name: Vulnerability scan (Trivy, informational)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         continue-on-error: true
         with:
           input: /tmp/seedrelay-v2-amd64.tar
