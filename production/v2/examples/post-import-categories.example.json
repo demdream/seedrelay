@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "enabled": false,
+  "rules": {
+    "radarr": {
+      "source": "movies",
+      "target": "pim-movies-seeding",
+      "savePath": "/data/completed/movies"
+    },
+    "sonarr": {
+      "source": "series",
+      "target": "pim-series-seeding",
+      "savePath": "/data/completed/series"
+    }
+  }
+}

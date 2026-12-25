@@ -1,0 +1,70 @@
+{
+  "native_roots": [
+    "/storage/disk1",
+    "/storage/cache"
+  ],
+  "pins": {
+    "schemaVersion": 1,
+    "downloadsRoot": "/data",
+    "downloadBackends": [
+      "/storage/cache/Downloads",
+      "/storage/disk1/Downloads"
+    ],
+    "mediaRoots": [
+      "/media/movies",
+      "/media/tv"
+    ],
+    "stores": [
+      {
+        "mediaRoot": "/media/movies",
+        "root": "/pim-pins/movies",
+        "backends": [
+          {
+            "mediaRoot": "/storage/disk1/Movies/Library",
+            "pinRoot": "/storage/disk1/PimPins/movies"
+          }
+        ]
+      },
+      {
+        "mediaRoot": "/media/tv",
+        "root": "/pim-pins/tv",
+        "backends": [
+          {
+            "mediaRoot": "/storage/disk1/TV/Library",
+            "pinRoot": "/storage/disk1/PimPins/tv"
+          }
+        ]
+      }
+    ],
+    "scanEntries": 300000,
+    "scanSeconds": 180
+  },
+  "mappings": {
+    "qbittorrent": [
+      [
+        "/data",
+        "/data"
+      ],
+      [
+        "/pim-pins/movies",
+        "/pim-pins/movies"
+      ],
+      [
+        "/pim-pins/tv",
+        "/pim-pins/tv"
+      ]
+    ],
+    "radarr": [
+      [
+        "/movies",
+        "/media/movies"
+      ]
+    ],
+    "sonarr": [
+      [
+        "/tv",
+        "/media/tv"
+      ]
+    ]
+  }
+}

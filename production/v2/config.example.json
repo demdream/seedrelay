@@ -1,0 +1,133 @@
+{
+  "schema": 2,
+  "state": "/state",
+  "pim_enabled": false,
+  "notifications": {
+    "enabled": false,
+    "provider": "unraid"
+  },
+  "mount_contract": {
+    "version": 1,
+    "arrCannotAccessPinDirectories": true,
+    "qbitPinsReadOnlyAtSamePaths": true,
+    "completeReferenceRoots": true
+  },
+  "timezone": "Europe/Paris",
+  "native_roots": [
+    "/storage/disk1",
+    "/storage/cache"
+  ],
+  "mappings": {
+    "qbittorrent": [
+      [
+        "/data",
+        "/data"
+      ],
+      [
+        "/pim-pins/movies",
+        "/pim-pins/movies"
+      ],
+      [
+        "/pim-pins/tv",
+        "/pim-pins/tv"
+      ]
+    ],
+    "radarr": [
+      [
+        "/movies",
+        "/media/movies"
+      ]
+    ],
+    "sonarr": [
+      [
+        "/tv",
+        "/media/tv"
+      ]
+    ]
+  },
+  "qbit": {
+    "base": "http://qbittorrent:8080",
+    "username": "seedrelay",
+    "secretFile": "/config/secrets/qbit-password"
+  },
+  "arr": {
+    "radarr": {
+      "base": "http://radarr:7878",
+      "secretFile": "/config/secrets/radarr-key"
+    },
+    "sonarr": {
+      "base": "http://sonarr:8989",
+      "secretFile": "/config/secrets/sonarr-key"
+    }
+  },
+  "pins": {
+    "schemaVersion": 1,
+    "downloadsRoot": "/data",
+    "downloadBackends": [
+      "/storage/cache/Downloads",
+      "/storage/disk1/Downloads"
+    ],
+    "mediaRoots": [
+      "/media/movies",
+      "/media/tv"
+    ],
+    "stores": [
+      {
+        "mediaRoot": "/media/movies",
+        "root": "/pim-pins/movies",
+        "backends": [
+          {
+            "mediaRoot": "/storage/disk1/Movies/Library",
+            "pinRoot": "/storage/disk1/PimPins/movies"
+          }
+        ]
+      },
+      {
+        "mediaRoot": "/media/tv",
+        "root": "/pim-pins/tv",
+        "backends": [
+          {
+            "mediaRoot": "/storage/disk1/TV/Library",
+            "pinRoot": "/storage/disk1/PimPins/tv"
+          }
+        ]
+      }
+    ],
+    "scanEntries": 300000,
+    "scanSeconds": 180
+  },
+  "cleaner": {
+    "enabled": false,
+    "dry_run": true,
+    "schedule": "04:40",
+    "min_ratio": 1,
+    "ratio_operator": ">=",
+    "min_seed_days": 30,
+    "seed_days_operator": ">",
+    "current": {},
+    "superseded": {},
+    "protect_categories": [],
+    "keep_hashes": [],
+    "max_groups_per_run": null,
+    "orphans": true,
+    "scan_entries": 300000,
+    "scan_seconds": 180
+  },
+  "late_crossseed": {
+    "enabled": false,
+    "dry_run": true,
+    "interval_minutes": 30,
+    "max_changes_per_run": 1,
+    "min_age_seconds": 3600
+  },
+  "logging": {
+    "level": "INFO"
+  },
+  "retention": {
+    "logs_days": 30,
+    "cleaner_reports_days": 90,
+    "sent_notifications_days": 90,
+    "jsonl_max_bytes": 10485760,
+    "jsonl_max_files": 5
+  }
+}

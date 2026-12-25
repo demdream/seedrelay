@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CommunityApplications>
+  <Profile>Maintainer of SeedRelay V2 (beta 2.0.0-beta.1), a single non-root container (UID 99:100, read-only rootfs, cap-drop=ALL, no Docker socket) combining PIM post-import seeding pin management and Cleaner V2 for Unraid/Docker. Cleaner defaults to dry_run=true; when enabled with dry_run=false, it performs qBittorrent deregistration (deleteFiles=false, durable .torrent export) and revalidated disk/pin/guard cleanup under validated controls, with explicit residual TOCTOU concurrency and detection limits.</Profile>
+  <Icon/>
+  <WebPage>https://github.com/demdream/seedrelay</WebPage>
+</CommunityApplications>

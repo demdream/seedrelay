@@ -1,0 +1,333 @@
+name: Publish SeedRelay V2 Beta (Manual Only)
+
+# Security & provenance notes:
+# - Manual workflow_dispatch only; publish defaults to false (staging/validation only).
+# - Bounded to demdream/seedrelay and approved refs (main or v* tags).
+# - All user inputs are passed via env vars (never interpolated directly in shell).
+# - stage-and-verify builds ONCE, tests the loaded image, and uploads the exact tar +
+#   sha256 + Image ID as a controlled Actions artifact.
+# - publish-ghcr (packages: write) rebuilds NOTHING, including on a second dispatch via
+#   source_run_id: it verifies tar SHA256 + config Image ID, loads, tags, pushes via
+#   GITHUB_TOKEN, re-reads the remote GHCR manifest, and verifies config.digest == Image ID.
+# - Identity option (not created / unverified): a dedicated project GitHub App may be
+#   used to trigger workflow_dispatch for public attribution; remote execution and
+#   attribution remain unverified until explicitly authorized.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Explicitly authorize GHCR publication (false = staging/validation only, no push)'
+        required: true
+        type: boolean
+        default: false
+      image_tag:
+        description: 'Versioned beta tag (never latest until GA)'
+        required: true
+        type: string
+        default: '2.0.0-beta.1'
+      source_run_id:
+        description: 'Optional prior stage-and-verify run ID to promote without rebuilding'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  stage-and-verify:
+    if: ${{ github.repository == 'demdream/seedrelay' && inputs.source_run_id == '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Enforce approved ref and version
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          if [ "$REPO" != "demdream/seedrelay" ]; then
+            echo "Refusing repository $REPO (expected demdream/seedrelay)" >&2
+            exit 1
+          fi
+          case "$REF" in
+            refs/heads/main|refs/tags/v*) ;;
+            *)
+              echo "Refusing unapproved ref $REF" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s\n' "$IMAGE_TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "Invalid IMAGE_TAG" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Validate image_tag, single CA template, root ca_profile.xml, icon, and version consistency
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          license_text = Path("LICENSE").read_text(encoding="utf-8")
+          assert license_text.startswith("MIT License\n\nCopyright (c) 2026 Demdream Contributors\n")
+
+          image_tag = os.environ.get("IMAGE_TAG", "")
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?", image_tag):
+              raise SystemExit(f"Invalid image_tag format: {image_tag!r}")
+          if image_tag == "latest":
+              raise SystemExit("Refusing mutable 'latest' tag for beta staging")
+
+          container_templates = []
+          for xml_path in sorted(Path(".").rglob("*.xml")):
+              root = ET.parse(xml_path).getroot()
+              if root.tag == "Container":
+                  container_templates.append(str(xml_path))
+          assert container_templates == ["production/v2/seedrelay.xml"], (
+              f"Expected single CA Container template, got {container_templates}"
+          )
+
+          tpl = ET.parse("production/v2/seedrelay.xml").getroot()
+          assert tpl.tag == "Container" and tpl.get("version") == "2"
+          assert tpl.findtext("Privileged") == "false"
+          assert tpl.findtext("Beta") == "true"
+          assert tpl.findtext("Repository") == f"ghcr.io/demdream/seedrelay:{image_tag}"
+          overview = tpl.findtext("Overview") or ""
+          assert image_tag in overview, f"Template Overview missing image_tag {image_tag!r}"
+
+          prof = ET.parse("ca_profile.xml").getroot()
+          assert prof.tag == "CommunityApplications" and (prof.findtext("Profile") or "").strip()
+
+          svg = ET.parse("docs/ca/seedrelay-icon.svg").getroot()
+          assert svg.tag.endswith("svg")
+
+          spec = importlib.util.spec_from_file_location("pkg", "production/v2/package.py")
+          pkg = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(pkg)
+          assert pkg.VERSION == image_tag, f"package.py VERSION {pkg.VERSION!r} != {image_tag!r}"
+
+          dockerfile_text = Path("Dockerfile").read_text(encoding="utf-8")
+          m = re.search(r'org\.opencontainers\.image\.version="([^"]+)"', dockerfile_text)
+          assert m and m.group(1) == image_tag, (
+              f"Dockerfile OCI version {m.group(1) if m else None!r} != {image_tag!r}"
+          )
+          PY
+
+      - name: Build V2 test image (Node 24 LTS) and run V2 suites (non-root, no network)
+        run: |
+          docker build --platform linux/amd64 -f docker/Dockerfile.production-test -t seedrelay-production-tests:stage .
+          docker run --rm --network none --user 99:100 --cap-drop ALL --read-only --tmpfs /tmp:rw,mode=1777 \
+            --mount type=bind,src="$PWD",dst=/src,readonly -w /src -e PYTHONDONTWRITEBYTECODE=1 \
+            seedrelay-production-tests:stage python3 -m unittest discover -s production/v2/tests -v
+          docker run --rm --network none --user 99:100 --cap-drop ALL --read-only --tmpfs /tmp:rw,mode=1777 \
+            --mount type=bind,src="$PWD",dst=/src,readonly -w /src \
+            seedrelay-production-tests:stage node --test production/v2/tests/*.test.js
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build deterministic linux/amd64 runtime image once (no push)
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          SEEDRELAY_COMMIT: ${{ github.sha }}
+        run: |
+          docker buildx build --platform linux/amd64 --no-cache \
+            --build-arg SOURCE_DATE_EPOCH=1796250718 \
+            --build-arg SEEDRELAY_COMMIT="${SEEDRELAY_COMMIT}" \
+            --output type=docker,rewrite-timestamp=true,dest=/tmp/seedrelay-v2-amd64.tar \
+            -t "seedrelay:${IMAGE_TAG}" .
+          docker load -i /tmp/seedrelay-v2-amd64.tar
+          (cd /tmp && sha256sum seedrelay-v2-amd64.tar > seedrelay-v2-amd64.tar.sha256)
+          docker image inspect --format '{{.Id}}' "seedrelay:${IMAGE_TAG}" > /tmp/seedrelay-v2-amd64.image-id
+
+      - name: Verify built image runtime, threshold matrix, and test_image.py
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          SEEDRELAY_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "seedrelay:${IMAGE_TAG}")
+          test "$revision" = "${SEEDRELAY_COMMIT}"
+          docker run --rm --network none --entrypoint node "seedrelay:${IMAGE_TAG}" -v | grep -E '^v24\.'
+          docker run --rm --network none --entrypoint python3 "seedrelay:${IMAGE_TAG}" -c 'import os; assert os.geteuid() != 0'
+          docker run --rm --network none --cap-drop ALL --read-only \
+            --mount type=bind,src="$PWD/production/v2/config.example.json",dst=/config/config.json,readonly \
+            "seedrelay:${IMAGE_TAG}" validate
+          docker run --rm --network none --cap-drop ALL --read-only \
+            -e SEEDRELAY_CLEANER_ENABLED=true -e SEEDRELAY_CLEANER_DRY_RUN=false \
+            -e SEEDRELAY_CLEANER_MIN_RATIO=1 -e SEEDRELAY_CLEANER_MIN_SEED_DAYS=30 \
+            --mount type=bind,src="$PWD/production/v2/config.example.json",dst=/config/config.json,readonly \
+            "seedrelay:${IMAGE_TAG}" validate
+          docker run --rm --network none --cap-drop ALL --read-only \
+            -e SEEDRELAY_CLEANER_ENABLED=true -e SEEDRELAY_CLEANER_DRY_RUN=true \
+            -e SEEDRELAY_CLEANER_MIN_RATIO=0 -e SEEDRELAY_CLEANER_MIN_SEED_DAYS=0 \
+            --mount type=bind,src="$PWD/production/v2/config.example.json",dst=/config/config.json,readonly \
+            "seedrelay:${IMAGE_TAG}" validate
+          if output=$(docker run --rm --network none --cap-drop ALL --read-only \
+            -e SEEDRELAY_CLEANER_ENABLED=true -e SEEDRELAY_CLEANER_DRY_RUN=false \
+            -e SEEDRELAY_CLEANER_MIN_RATIO=0 -e SEEDRELAY_CLEANER_MIN_SEED_DAYS=0 \
+            --mount type=bind,src="$PWD/production/v2/config.example.json",dst=/config/config.json,readonly \
+            "seedrelay:${IMAGE_TAG}" validate 2>&1); then
+            echo "ERROR: zero-threshold cleaner live apply must fail closed" >&2
+            exit 1
+          else
+            status=$?
+          fi
+          test "$status" -eq 1
+          [[ "$output" == *ZERO_RETENTION_LIVE_FORBIDDEN:CURRENT* ]]
+          docker run --rm --network none --user 99:100 --cap-drop ALL --read-only --tmpfs /tmp:rw,mode=1777 \
+            --mount type=bind,src="$PWD",dst=/src,readonly -w /src \
+            --entrypoint python3 "seedrelay:${IMAGE_TAG}" \
+            -m unittest discover -s production/v2/tests -p test_image.py -v
+
+      - name: Generate SPDX SBOM (best-effort)
+        uses: anchore/sbom-action@v0
+        continue-on-error: true
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        with:
+          image: "seedrelay:${{ env.IMAGE_TAG }}"
+          format: spdx-json
+          output-file: /tmp/seedrelay-v2-sbom.spdx.json
+
+      - name: Vulnerability scan (Trivy, informational)
+        uses: aquasecurity/trivy-action@0.28.0
+        continue-on-error: true
+        with:
+          input: /tmp/seedrelay-v2-amd64.tar
+          format: table
+          exit-code: '0'
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'
+
+      - name: Upload controlled staged image archive for exact promotion
+        uses: actions/upload-artifact@v4
+        with:
+          name: seedrelay-v2-staged-image
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            /tmp/seedrelay-v2-amd64.tar
+            /tmp/seedrelay-v2-amd64.tar.sha256
+            /tmp/seedrelay-v2-amd64.image-id
+
+      - name: Upload staging checksums and SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: seedrelay-v2-staging-proofs
+          retention-days: 7
+          path: |
+            /tmp/seedrelay-v2-amd64.tar.sha256
+            /tmp/seedrelay-v2-amd64.image-id
+            /tmp/seedrelay-v2-sbom.spdx.json
+          if-no-files-found: warn
+
+  publish-ghcr:
+    needs: [stage-and-verify]
+    if: ${{ always() && github.repository == 'demdream/seedrelay' && inputs.publish == true && (inputs.source_run_id != '' || needs.stage-and-verify.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - name: Download exact staged image archive (same run)
+        if: ${{ inputs.source_run_id == '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: seedrelay-v2-staged-image
+          path: /tmp/staged
+
+      - name: Download exact staged image archive (prior run promotion)
+        if: ${{ inputs.source_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! printf '%s\n' "$SOURCE_RUN_ID" | grep -Eq '^[0-9]+$'; then
+            echo "Invalid SOURCE_RUN_ID" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/staged
+          gh run download "$SOURCE_RUN_ID" -R "$REPO" -n seedrelay-v2-staged-image -D /tmp/staged
+
+      - name: Verify checksum, load exact staged image, and validate config Image ID
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REPO" != "demdream/seedrelay" ]; then
+            echo "Refusing repository $REPO" >&2
+            exit 1
+          fi
+          case "$REF" in
+            refs/heads/main|refs/tags/v*) ;;
+            *)
+              echo "Refusing unapproved ref $REF" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s\n' "$IMAGE_TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "Invalid IMAGE_TAG" >&2
+            exit 1
+          fi
+          (cd /tmp/staged && sha256sum -c seedrelay-v2-amd64.tar.sha256)
+          docker load -i /tmp/staged/seedrelay-v2-amd64.tar
+          expected_id="$(tr -d '[:space:]' < /tmp/staged/seedrelay-v2-amd64.image-id)"
+          loaded_id="$(docker image inspect --format '{{.Id}}' "seedrelay:${IMAGE_TAG}")"
+          if [ "$loaded_id" != "$expected_id" ]; then
+            echo "Image ID mismatch: loaded=$loaded_id expected=$expected_id" >&2
+            exit 1
+          fi
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag, push exact tested image to GHCR, re-read remote manifest, and verify config digest == Image ID
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          owner_lc="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          target_ref="ghcr.io/${owner_lc}/seedrelay:${IMAGE_TAG}"
+          expected_id="$(tr -d '[:space:]' < /tmp/staged/seedrelay-v2-amd64.image-id)"
+          tar_sha256="$(awk '{print $1}' /tmp/staged/seedrelay-v2-amd64.tar.sha256)"
+          docker tag "seedrelay:${IMAGE_TAG}" "$target_ref"
+          docker push "$target_ref"
+          pushed_id="$(docker image inspect --format '{{.Id}}' "$target_ref")"
+          repo_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$target_ref")"
+          remote_manifest="$(docker manifest inspect -v "$target_ref")"
+          remote_config_digest="$(printf '%s' "$remote_manifest" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          if isinstance(data, list):
+              data = data[0]
+          manifest = data.get("Descriptor") and data.get("SchemaV2Manifest") or data
+          print((manifest.get("config") or {}).get("digest", ""))
+          ')"
+          if [ "$pushed_id" != "$expected_id" ] || [ -z "$repo_digest" ] || [ "$remote_config_digest" != "$expected_id" ]; then
+            echo "Pushed image verification failed: pushed_id=$pushed_id remote_config_digest=$remote_config_digest expected_id=$expected_id digest=$repo_digest" >&2
+            exit 1
+          fi
+          {
+            echo "Published: $target_ref"
+            echo "Tar SHA256: $tar_sha256"
+            echo "Image ID: $pushed_id"
+            echo "Manifest Digest: $repo_digest"
+            echo "Remote Config Digest: $remote_config_digest"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

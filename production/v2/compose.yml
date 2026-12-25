@@ -1,0 +1,56 @@
+# Generic base. Define host paths in .env (copy .env.example first).
+# Add physical disk/pool binds in compose.physical.yml (copy the example).
+# Additional libraries and isolated pin mounts also belong in the override.
+services:
+  seedrelay:
+    image: "${SEEDRELAY_IMAGE:-ghcr.io/demdream/seedrelay:2.0.0-beta.1}"
+    user: "${SEEDRELAY_UID:-99}:${SEEDRELAY_GID:-100}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 2h
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      TZ: ${TZ:-UTC}
+      SEEDRELAY_CONFIG_FILE: ${SEEDRELAY_CONFIG_FILE:-/config/config.json}
+      SEEDRELAY_TOPOLOGY_FILE: ${SEEDRELAY_TOPOLOGY_FILE:-}
+      SEEDRELAY_NATIVE_ROOTS: ${SEEDRELAY_NATIVE_ROOTS:-}
+      SEEDRELAY_PIM_ENABLED: ${SEEDRELAY_PIM_ENABLED:-}
+      SEEDRELAY_LATE_CROSSSEED_ENABLED: ${SEEDRELAY_LATE_CROSSSEED_ENABLED:-}
+      SEEDRELAY_LATE_CROSSSEED_DRY_RUN: ${SEEDRELAY_LATE_CROSSSEED_DRY_RUN:-}
+      PIM_POST_IMPORT_CATEGORIES_FILE: ${PIM_POST_IMPORT_CATEGORIES_FILE:-}
+      SEEDRELAY_CLEANER_ENABLED: ${SEEDRELAY_CLEANER_ENABLED:-}
+      SEEDRELAY_CLEANER_DRY_RUN: ${SEEDRELAY_CLEANER_DRY_RUN:-}
+      SEEDRELAY_CLEANER_MIN_RATIO: ${SEEDRELAY_CLEANER_MIN_RATIO:-}
+      SEEDRELAY_CLEANER_MIN_SEED_DAYS: ${SEEDRELAY_CLEANER_MIN_SEED_DAYS:-}
+      SEEDRELAY_CLEANER_RATIO_OPERATOR: ${SEEDRELAY_CLEANER_RATIO_OPERATOR:-}
+      SEEDRELAY_CLEANER_DAYS_OPERATOR: ${SEEDRELAY_CLEANER_DAYS_OPERATOR:-}
+      SEEDRELAY_CLEANER_MAX_GROUPS_PER_RUN: ${SEEDRELAY_CLEANER_MAX_GROUPS_PER_RUN:-}
+      SEEDRELAY_CLEANER_SCHEDULE: ${SEEDRELAY_CLEANER_SCHEDULE:-}
+      SEEDRELAY_NOTIFICATIONS_ENABLED: ${SEEDRELAY_NOTIFICATIONS_ENABLED:-}
+      SEEDRELAY_QBIT_URL: ${SEEDRELAY_QBIT_URL:-}
+      SEEDRELAY_QBIT_USERNAME: ${SEEDRELAY_QBIT_USERNAME:-}
+      SEEDRELAY_RADARR_URL: ${SEEDRELAY_RADARR_URL:-}
+      SEEDRELAY_SONARR_URL: ${SEEDRELAY_SONARR_URL:-}
+      SEEDRELAY_TIMEZONE: ${SEEDRELAY_TIMEZONE:-}
+      SEEDRELAY_LOG_LEVEL: ${SEEDRELAY_LOG_LEVEL:-}
+      SEEDRELAY_LOG_RETENTION_DAYS: ${SEEDRELAY_LOG_RETENTION_DAYS:-}
+      SEEDRELAY_CLEANER_REPORT_RETENTION_DAYS: ${SEEDRELAY_CLEANER_REPORT_RETENTION_DAYS:-}
+      SEEDRELAY_NOTIFICATION_SENT_RETENTION_DAYS: ${SEEDRELAY_NOTIFICATION_SENT_RETENTION_DAYS:-}
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ${SEEDRELAY_CONFIG_HOST:?Set SEEDRELAY_CONFIG_HOST in .env}:/config:ro
+      - ${SEEDRELAY_STATE_HOST:?Set SEEDRELAY_STATE_HOST in .env}:/state:rw
+      - ${SEEDRELAY_DOWNLOADS_HOST:?Set SEEDRELAY_DOWNLOADS_HOST in .env}:/data:rw
+      - ${SEEDRELAY_MOVIES_HOST:?Set SEEDRELAY_MOVIES_HOST in .env}:/media/movies:rw
+      - ${SEEDRELAY_TV_HOST:?Set SEEDRELAY_TV_HOST in .env}:/media/tv:rw
+      - ${SEEDRELAY_MOVIE_PINS_HOST:?Set SEEDRELAY_MOVIE_PINS_HOST in .env}:/pim-pins/movies:rw
+      - ${SEEDRELAY_TV_PINS_HOST:?Set SEEDRELAY_TV_PINS_HOST in .env}:/pim-pins/tv:rw
+    # No physical disk is silently selected: supply all relevant native mounts
+    # via compose.physical.yml, then match them exactly in topology.json.

@@ -1,0 +1,9 @@
+# EXAMPLE ONLY: copy as compose.physical.yml and edit/add one entry per
+# physical disk and pool used by ANY declared share, including old data on
+# excluded disks and possible download spill destinations.
+services:
+  seedrelay:
+    volumes:
+      - /mnt/disk1:/storage/disk1:rw
+      # - /mnt/disk2:/storage/disk2:rw
+      # - /mnt/<pool-name>:/storage/<pool-name>:rw

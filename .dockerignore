@@ -1,0 +1,6 @@
+.git
+.venv
+local
+build
+validation
+**/__pycache__
