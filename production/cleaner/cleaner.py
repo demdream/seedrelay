@@ -58,12 +58,53 @@ def guard_temp(p,old):
    check((st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode))==(old.st_uid,old.st_gid,mode),'GUARD_PERMISSIONS_CHANGED')
    yield fd,tmp
   except OSError as e:raise Block('GUARD_WRITE_FAILED') from e
+def pin_guard_issues(node,hashes):
+ aliases=[a for a in node.get('aliases',[]) if a.get('role')=='pin' and Path(a['path']).name.startswith('.pim-seed-')]
+ guards=node.get('guards',[])
+ structured=[gr for gr in guards if isinstance(gr.get('data'),dict) and ('nativePin' in gr['data'] or 'id' in gr['data'])]
+ if not aliases and not structured:return []
+ issues=[]
+ pin_paths={a['path'] for a in aliases}
+ media_entries=node.get('media',[])
+ for a in aliases:
+  name=Path(a['path']).name
+  if not re.fullmatch(r'\.pim-seed-[a-f0-9]{24}\.keep',name):
+   issues.append('PIN_GUARD_MISSING');continue
+  matching=[gr for gr in guards if isinstance(gr.get('data'),dict) and gr['data'].get('nativePin')==a['path']]
+  if not matching:
+   issues.append('PIN_GUARD_MISSING');continue
+  if len(matching)>1:
+   issues.append('PIN_GUARD_AMBIGUOUS');continue
+  gr=matching[0];g=gr['data']
+  if (g.get('status')!='ready' or g.get('storageVersion')!=2 or
+      not re.fullmatch(r'[a-f0-9]{24}',str(g.get('id',''))) or
+      Path(gr['path']).stem!=g['id'] or
+      name!='.pim-seed-'+g['id']+'.keep' or
+      not isinstance(g.get('pin'),str) or Path(g['pin']).name!=name or
+      g.get('app') not in ('radarr','sonarr') or
+      type(g.get('entityId')) is not int or g['entityId']<=0 or
+      type(g.get('fileId')) is not int or g['fileId']<=0 or
+      (g['app']=='sonarr' and not (isinstance(g.get('episodeIds'),list) and bool(g['episodeIds']) and all(type(eid) is int and eid>0 for eid in g['episodeIds']))) or
+      not isinstance(g.get('hashes'),list) or not g['hashes'] or
+      not all(isinstance(h,str) and re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})',h) for h in g['hashes'])):
+   issues.append('PIN_GUARD_INVALID');continue
+  if not hashes or not (set(g['hashes']) & set(hashes)):
+   issues.append('PIN_GUARD_INCOMPATIBLE');continue
+  if node.get('proof')=='current' and not any(m.get('app')==g['app'] and m.get('file')==g['fileId'] for m in media_entries):
+   issues.append('PIN_GUARD_INCOMPATIBLE')
+ if len(guards)!=len(pin_paths):
+  issues.append('PIN_GUARD_AMBIGUOUS' if len(guards)>len(pin_paths) else 'PIN_GUARD_INCOMPATIBLE')
+ elif any(not isinstance(gr.get('data'),dict) or gr['data'].get('nativePin') not in pin_paths for gr in guards):
+  issues.append('PIN_GUARD_INCOMPATIBLE')
+ return sorted(set(issues))
 def preflight_guards(j):
- # Validate every selected guard before any torrent DELETE or filesystem unlink.
+ # Validate every selected guard and pin-guard binding before any torrent DELETE or filesystem unlink.
  # Actual exclusive temp creation verifies parent access and ownership feasibility.
  seen={}
  for group in j['groups']:
   for node in group['nodes']:
+   issues=pin_guard_issues(node,group.get('hashes',[]))
+   check(not issues,issues[0] if issues else 'PIN_GUARD_INVALID')
    for guard in node['guards']:
     p=Path(guard['path'])
     if str(p) in seen:
@@ -131,6 +172,12 @@ def torrent_info(t,endpoint='torrents/info'):
  for row in rows:
   h=row.get('hash') if isinstance(row,dict) else None
   check(isinstance(h,str) and re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})',h) and h not in seen,'TORRENT_IDENTITY')
+  if 'category' in row:check(type(row['category']) is str,'TORRENT_METADATA_INVALID')
+  if 'tags' in row:check(type(row['tags']) is str,'TORRENT_METADATA_INVALID')
+  if 'save_path' in row:check(type(row['save_path']) is str and bool(row['save_path']),'TORRENT_METADATA_INVALID')
+  if 'state' in row:check(type(row['state']) is str and bool(row['state']),'TORRENT_METADATA_INVALID')
+  for k in ('progress','ratio','seeding_time'):
+   if k in row:check(type(row[k]) in (int,float) and math.isfinite(row[k]),'TORRENT_METADATA_INVALID')
   seen.add(h)
  return rows
 
@@ -168,7 +215,14 @@ class Tower:
    h=t['hash']
    if 'files' not in t:t['files']=self.q('torrents/files?hash='+h)
    check(type(t['files']) is list and t['files'],'TORRENT_FILES')
-   if 'seeding_time' not in t:t['seeding_time']=self.q('torrents/properties?hash='+h).get('seeding_time')
+   for f in t['files']:
+    check(isinstance(f,dict) and type(f.get('name')) is str and bool(f['name']) and type(f.get('size')) is int and f['size']>=0,'TORRENT_FILES')
+   if 'seeding_time' not in t:
+    props=self.q('torrents/properties?hash='+h)
+    check(isinstance(props,dict),'TORRENT_METADATA_INVALID')
+    t['seeding_time']=props.get('seeding_time')
+   check(type(t.get('save_path')) is str and bool(t['save_path']) and type(t.get('state')) is str and bool(t['state']),'TORRENT_METADATA_INVALID')
+   check(all(type(t.get(k)) in (int,float) and math.isfinite(t[k]) for k in ('progress','ratio','seeding_time')),'TORRENT_METADATA_INVALID')
   return ts
  def mutation(self,endpoint,h):
   uncertain=False
@@ -203,6 +257,9 @@ class Tower:
    rel=p[len('/mnt/user/'):];matches=[str(Path(r)/rel) for r in self.c['native_roots'] if os.path.lexists(Path(r)/rel)]
    check(len(matches)==1,'NATIVE_LOCATION_MISSING_OR_DUPLICATED');return matches[0]
   check(any(inside(p,r) for r in self.c['native_roots']),'OUTSIDE_NATIVE_ROOTS');return p
+ def immediate_target(self,link_path,raw,maps):
+  target=self.translate(raw,maps) if raw.startswith('/') and not raw.startswith('/mnt/') else (raw if raw.startswith('/') else str(Path(link_path).parent/raw))
+  return self.native(target)
  def resolve(self,p,maps):
   seen=set()
   for _ in range(40):
@@ -264,7 +321,10 @@ class Tower:
      node['aliases'].append({'path':p,'role':role,'signature':sig(p)})
   for l in links:
    try:
-    target=self.resolve(l['path'],qmaps);key=paths.get(target);check(key is not None,'LINK_OUTSIDE_SCAN');nodes[key]['links'].append(l)
+    target=self.resolve(l['path'],qmaps);key=paths.get(target);check(key is not None,'LINK_OUTSIDE_SCAN')
+    imm=self.immediate_target(l['path'],l['raw'],qmaps) if hasattr(self,'immediate_target') else target
+    l['chained']=imm!=target or os.path.islink(imm)
+    nodes[key]['links'].append(l)
    except (Block,OSError):errors.append({'path':l['path'],'reason':'UNRESOLVED_LINK'})
   for app,rows in db.items():
    for row in rows:
@@ -275,14 +335,23 @@ class Tower:
   store_roots=[safe(s['hostRoot'] if s.get('hostRoot') else s['root']) for s in self.pc.get('stores',[]) if s.get('hostRoot') or s.get('root')]
   for gr in self.pc['guardRoots']:
    for gp in Path(gr).glob('*.json'):
-    gp_before=guard_metadata(gp.lstat())
-    g=read(gp)
-    if g.get('status')!='ready':continue
     try:
+     gp_before=guard_metadata(gp.lstat())
+     g=read(gp)
+     check(isinstance(g,dict),'INVALID_GUARD_JSON')
+     if g.get('status')!='ready':continue
+     check(re.fullmatch(r'[a-f0-9]{24}',gp.stem) is not None and g.get('id')==gp.stem,'GUARD_ID_MISMATCH')
      check(g.get('storageVersion')==2,'GUARD_LEGACY_UNSUPPORTED')
+     check(g.get('app') in ('radarr','sonarr'),'GUARD_APP_INVALID')
+     check(type(g.get('entityId')) is int and g['entityId']>0 and type(g.get('fileId')) is int and g['fileId']>0,'GUARD_IDS_INVALID')
+     if g['app']=='sonarr':
+      check(isinstance(g.get('episodeIds'),list) and bool(g['episodeIds']) and all(type(eid) is int and eid>0 for eid in g['episodeIds']),'GUARD_EPISODES_INVALID')
+     check(isinstance(g.get('hashes'),list) and bool(g['hashes']) and all(isinstance(h,str) and re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})',h) for h in g['hashes']),'GUARD_HASHES_INVALID')
      native_pin_raw=g.get('nativePin');native_id_raw=g.get('nativeIdentity')
      check(isinstance(native_pin_raw,str) and bool(native_pin_raw) and isinstance(native_id_raw,str) and bool(native_id_raw),'GUARD_NATIVE_PROOF_MISSING')
      native_pin=safe(native_pin_raw)
+     check(Path(native_pin).name=='.pim-seed-'+g['id']+'.keep','GUARD_PIN_NAME_MISMATCH')
+     check(isinstance(g.get('pin'),str) and Path(g['pin']).name==Path(native_pin).name,'GUARD_PIN_NAME_MISMATCH')
      check(any(inside(native_pin,r) for r in self.c['native_roots']),'GUARD_NATIVE_OUTSIDE_ROOTS')
      native_parts=native_id_raw.split(':')
      check(len(native_parts)==4 and all(part.isdigit() for part in native_parts),'GUARD_NATIVE_IDENTITY_FORMAT')
@@ -360,9 +429,13 @@ class Tower:
   guard_index={}
   for root in self.pc['guardRoots']:
    for gp in Path(root).glob('*.json'):
-    g=read(gp);pin=g.get('pin','')
+    try:g=read(gp)
+    except (Block,OSError,ValueError,TypeError):continue
+    if not isinstance(g,dict):continue
+    pin=g.get('pin','')
+    if not isinstance(pin,str):continue
     for store in self.pc['stores']:
-     if inside(pin,store['root']):pin=store['hostRoot'].rstrip('/')+pin[len(store['root'].rstrip('/')):];break
+     if inside(pin,store['root']):pin=store['hostRoot'].rstrip('/')+pin[len(store['root'].rstrip('/')):] ;break
     guard_index[str(gp)]=(pin,g)
   for error in errors:
    target=None;guard=None
@@ -379,7 +452,9 @@ class Tower:
 
 def torrent_reasons(t,c,proof):
  reasons=[]
- if t['hash'] in c['keep_hashes'] or t.get('category') in c['protect_categories'] or {'keep','pim-keep'} & {x.strip() for x in t.get('tags','').split(',')}:reasons.append('EXCLUDED')
+ cat=t.get('category');tags=t.get('tags')
+ if ('category' in t and type(cat) is not str) or ('tags' in t and type(tags) is not str):reasons.append('TORRENT_METADATA_INVALID')
+ elif t['hash'] in c['keep_hashes'] or cat in c['protect_categories'] or (tags is not None and {'keep','pim-keep'} & {x.strip() for x in tags.split(',')}):reasons.append('EXCLUDED')
  if not threshold(t,c,proof):reasons.append('RETENTION')
  if t.get('progress')!=1 or t.get('state') not in ('stalledUP','uploading','stoppedUP','pausedUP','queuedUP','forcedUP'):reasons.append('TORRENT_NOT_STABLE')
  return reasons
@@ -407,15 +482,17 @@ def plans(s,c):
    affected=affected or bool(entities & {tuple(e) for e in error.get('entities',[])})
    if not scoped or affected:reasons.append('REFERENCE_GRAPH_INCOMPLETE')
   for n in nodes:
+   if any(x.get('chained') for x in n['links']):reasons.append('SYMLINK_CHAIN_UNSUPPORTED')
    if any(not x.get('cleanup_proven') or not set(x.get('owners',[])).issubset(hs) for x in n['links']):reasons.append('PROTECTED_SYMLINK_REFERENCE')
    if n['proof'] not in ('current','superseded'):reasons.append('PROOF_UNKNOWN')
    if n['nlink']!=len(n['aliases']):reasons.append('HARDLINK_ALIAS_UNKNOWN')
    if n['proof']=='current' and not n['media']:reasons.append('CURRENT_MEDIA_UNPROVEN')
    if any(a['role']=='media' and a['path'] not in {m['native'] for m in n['media']} for a in n['aliases']):reasons.append('UNCLASSIFIED_LIBRARY_FILE')
+   reasons.extend(pin_guard_issues(n,hs))
    for h in hs:
     t=ts[h]
     reasons.extend(torrent_reasons(t,c,n['proof']))
-  out.append({'id':digest([hs,ks]),'hashes':hs,'nodes':nodes,'reasons':sorted(set(reasons)),'torrents':[{'hash':h,'name':ts[h].get('name'),'ratio':ts[h].get('ratio'),'seed_days':ts[h].get('seeding_time',0)/86400} for h in hs]})
+  out.append({'id':digest([hs,ks]),'hashes':hs,'nodes':nodes,'reasons':sorted(set(reasons)),'torrents':[{'hash':h,'name':ts[h].get('name'),'ratio':ts[h].get('ratio'),'seed_days':ts[h]['seeding_time']/86400 if type(ts[h].get('seeding_time')) in (int,float) and math.isfinite(ts[h]['seeding_time']) else 0} for h in hs]})
  return sorted(out,key=lambda g:g['id'])
 
 def transaction_check(t):
@@ -660,8 +737,10 @@ def filesystem_stage(t,j,jp,revalidate=None,external_exclusion=True,finalize=Tru
  for g in j['groups']:
   media_proof(g)
   for n in g['nodes']:
+   issues=pin_guard_issues(n,g.get('hashes',[]))
+   check(not issues,issues[0] if issues else 'PIN_GUARD_INVALID')
    roots=t.download_roots() if hasattr(t,'download_roots') else [str(Path(base)/t.pc['downloadsHostRoot'][len('/mnt/user/'):]) for base in t.c['native_roots']]
-   check(all(x.get('cleanup_proven') and x.get('owners') and set(x['owners']).issubset(g['hashes']) and any(inside(x['path'],r) for r in roots) for x in n['links']),'SYMLINK_NOT_PROVEN_CLEANABLE')
+   check(all(not x.get('chained') and x.get('cleanup_proven') and x.get('owners') and set(x['owners']).issubset(g['hashes']) and any(inside(x['path'],r) for r in roots) for x in n['links']),'SYMLINK_NOT_PROVEN_CLEANABLE')
    for path,expected in unlink_entries(n):
     if path in j['unlinked']:continue
     media_proof(g)

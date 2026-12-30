@@ -3,7 +3,7 @@
 # Additional libraries and isolated pin mounts also belong in the override.
 services:
   seedrelay:
-    image: "${SEEDRELAY_IMAGE:-ghcr.io/demdream/seedrelay:2.0.0-beta.1}"
+    image: "${SEEDRELAY_IMAGE:-ghcr.io/demdream/seedrelay:2.0.0-beta.2}"
     user: "${SEEDRELAY_UID:-99}:${SEEDRELAY_GID:-100}"
     read_only: true
     cap_drop: [ALL]

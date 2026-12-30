@@ -60,7 +60,7 @@ pas dupliqué en dur.
 
 Valider la configuration et les montages, activer uniquement en dry-run,
 examiner les logs et les exclusions, puis envisager l'exécution réelle.
-En `2.0.0-beta.1`, ce module reste **opt-in** (`late_crossseed.enabled=false` par défaut) : valider d'abord avec `late_crossseed.dry_run=true` avant toute exécution réelle. Les résultats ci-dessous proviennent de la qualification synthétique.
+En `2.0.0-beta.2`, ce module reste **opt-in** (`late_crossseed.enabled=false` par défaut) : valider d'abord avec `late_crossseed.dry_run=true` avant toute exécution réelle. Les résultats ci-dessous proviennent de la qualification synthétique.
 
 Rollback : arrêter V2 à une frontière de transaction et utiliser l'image
 précédente sans modifier `/state` ou `/config`. Les catégories

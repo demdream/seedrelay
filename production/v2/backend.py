@@ -6,6 +6,7 @@ import copy
 import http.client
 import http.cookiejar
 import json
+import math
 import os
 import re
 import stat
@@ -213,6 +214,43 @@ class Backend(engine.Tower):
             return candidates[0]
         engine.check(any(inside(p, r) for r in self.config["native_roots"]), "OUTSIDE_NATIVE_ROOTS")
         return p
+
+    def torrents(self):
+        ts = super().torrents()
+        for t in ts:
+            engine.check(
+                "category" in t
+                and type(t["category"]) is str
+                and "tags" in t
+                and type(t["tags"]) is str,
+                "TORRENT_METADATA_INVALID",
+            )
+            if "content_path" in t and t["content_path"] is not None:
+                engine.check(type(t["content_path"]) is str, "TORRENT_METADATA_INVALID")
+            for k in ("size", "total_size"):
+                if k in t and t[k] is not None:
+                    engine.check(type(t[k]) is int and t[k] >= 0, "TORRENT_METADATA_INVALID")
+            for f in t["files"]:
+                if "index" in f and f["index"] is not None:
+                    engine.check(
+                        type(f["index"]) is int and f["index"] >= 0, "TORRENT_METADATA_INVALID"
+                    )
+                if "priority" in f and f["priority"] is not None:
+                    engine.check(type(f["priority"]) is int, "TORRENT_METADATA_INVALID")
+                if "progress" in f and f["progress"] is not None:
+                    engine.check(
+                        type(f["progress"]) in (int, float) and math.isfinite(f["progress"]),
+                        "TORRENT_METADATA_INVALID",
+                    )
+        return ts
+
+    def immediate_target(self, link_path, raw, maps):
+        if raw.startswith("/"):
+            target = self.translate(raw, maps) if any(inside(raw, r) for r, _ in maps) else raw
+        else:
+            target = str(Path(link_path).parent / raw)
+        _engine_abs(target)
+        return self.native(target)
 
     def resolve(self, p, maps):
         # Resolve each component with the configured namespace mappings. Never let

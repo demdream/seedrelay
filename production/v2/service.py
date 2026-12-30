@@ -619,8 +619,8 @@ def main():
             return
         if args.command == "resume":
             # Explicit reconciliation never clears the disarm latch automatically.
-            # Recovers qBit deregistration intents; disk unlink remains blocked
-            # without a runtime external-writer exclusion contract.
+            # Reconciles open Cleaner transactions under the shared lock while
+            # preserving pending Arr import events for subsequent PIM execution.
             report = run(Backend(c), "resume")
             print(json.dumps(report))
             return
@@ -630,7 +630,7 @@ def main():
             "service",
             "startup",
             config=c,
-            version=os.environ.get("SEEDRELAY_VERSION", "2.0.0-beta.1"),
+            version=os.environ.get("SEEDRELAY_VERSION", "2.0.0-beta.2"),
             commit=os.environ.get("SEEDRELAY_COMMIT", "unknown"),
             log_level=c["logging"]["level"],
             flags={

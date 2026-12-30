@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Container version="2">
   <Name>seedrelay</Name>
-  <Repository>ghcr.io/demdream/seedrelay:2.0.0-beta.1</Repository>
+  <Repository>ghcr.io/demdream/seedrelay:2.0.0-beta.2</Repository>
   <Registry>https://ghcr.io</Registry>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
@@ -10,8 +10,8 @@
   <TemplateURL>https://raw.githubusercontent.com/demdream/seedrelay/main/production/v2/seedrelay.xml</TemplateURL>
   <Support>https://github.com/demdream/seedrelay/issues</Support>
   <Icon>https://raw.githubusercontent.com/demdream/seedrelay/main/docs/ca/seedrelay-icon.svg</Icon>
-  <Overview>SeedRelay V2 beta (2.0.0-beta.1): PIM and Cleaner in one non-root linux/amd64 container (99:100, read-only rootfs, cap-drop=ALL, no Docker socket). Cleaner defaults to dry_run=true (audit/simulation). When enabled=true and dry_run=false with non-zero thresholds, Cleaner is operational under validated controls: qBittorrent deregistration (deleteFiles=false, durable .torrent export) and revalidated disk/pin/guard cleanup (media_proof, inode, st_nlink, guard, and active-reference checks), with explicit residual TOCTOU concurrency and detection limits. This template is GENERIC: choose your own shares and add one Physical Path per mounted disk or pool using Add another Path, then update config.json or topology.json to match. No automatic disk detection. Read DEPLOYMENT before enabling.</Overview>
-  <Requires>Explicit /config/config.json (and optional /config/topology.json), API secret files under /config/secrets, same-disk physical /storage/* mounts for hardlinks, and qBittorrent/Radarr/Sonarr HTTP API reachability. Use ghcr.io/demdream/seedrelay:2.0.0-beta.1 (linux/amd64), or build locally from source.</Requires>
+  <Overview>SeedRelay V2 beta (2.0.0-beta.2): PIM and Cleaner in one non-root linux/amd64 container (99:100, read-only rootfs, cap-drop=ALL, no Docker socket). Cleaner defaults to dry_run=true (audit/simulation). When enabled=true and dry_run=false with non-zero thresholds, Cleaner is operational under validated controls: qBittorrent deregistration (deleteFiles=false, durable .torrent export) and revalidated disk/pin/guard cleanup (media_proof, inode, st_nlink, guard, and active-reference checks), with explicit residual TOCTOU concurrency and detection limits. This template is GENERIC: choose your own shares and add one Physical Path per mounted disk or pool using Add another Path, then update config.json or topology.json to match. No automatic disk detection. Read DEPLOYMENT before enabling.</Overview>
+  <Requires>Explicit /config/config.json (and optional /config/topology.json), API secret files under /config/secrets, same-disk physical /storage/* mounts for hardlinks, and qBittorrent/Radarr/Sonarr HTTP API reachability. Use ghcr.io/demdream/seedrelay:2.0.0-beta.2 (linux/amd64), or build locally from source.</Requires>
   <Category>Downloaders: Tools: Status:Beta</Category>
   <ExtraParams>--user=99:100 --read-only --cap-drop=ALL --security-opt=no-new-privileges --stop-timeout=7200 --tmpfs=/tmp:size=16m,mode=1777 --log-driver=json-file --log-opt=max-size=10m --log-opt=max-file=3</ExtraParams>
   <PostArgs>serve</PostArgs>

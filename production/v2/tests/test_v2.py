@@ -150,7 +150,12 @@ class Fixture:
                     self.send(fixture.movies)
                     return
                 if "/movie/" in path:
-                    self.send(fixture.movies[0])
+                    movie_id = path.rsplit("/", 1)[-1]
+                    movie = next(
+                        (m for m in fixture.movies if str(m["id"]) == movie_id),
+                        fixture.movies[0],
+                    )
+                    self.send(movie)
                     return
                 if path.endswith("/series"):
                     self.send([])

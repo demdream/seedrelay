@@ -1,6 +1,6 @@
 # SeedRelay V2 — PIM, Cleaner et notifications configurables
 
-**Version candidate : `2.0.0-beta.1`.** Module universel, sans
+**Version candidate : `2.0.0-beta.2`.** Module universel, sans
 chemins spécifiques au serveur de développement. Les variables Unraid du
 template XML et les variables Docker Compose prennent le pas sur
 `/config/config.json` **uniquement si elles ne sont pas vides**.
@@ -174,7 +174,7 @@ SEEDRELAY_CLEANER_DAYS_OPERATOR=>
 SEEDRELAY_NOTIFICATIONS_ENABLED=false
 ```
 
-En SeedRelay V2 (`2.0.0-beta.1`), `cleaner.dry_run=true` reste le défaut sûr
+En SeedRelay V2 (`2.0.0-beta.2`), `cleaner.dry_run=true` reste le défaut sûr
 pour l'audit planifié. Le passage à `SEEDRELAY_CLEANER_DRY_RUN=false` avec
 `SEEDRELAY_CLEANER_ENABLED=true` est opérationnel avec des seuils non nuls
 (`min_ratio > 0` ou `min_seed_days > 0`) et acceptation explicite du contrat

@@ -1,6 +1,6 @@
 # SeedRelay V2 — configuration générique pour Unraid et Docker Compose
 
-**Statut :** version bêta `2.0.0-beta.1`. Aucune topologie d'hôte
+**Statut :** version bêta `2.0.0-beta.2`. Aucune topologie d'hôte
 spécifique n'est codée en dur par défaut.
 
 ## Contrat : une topologie explicite, pas de disque présumé

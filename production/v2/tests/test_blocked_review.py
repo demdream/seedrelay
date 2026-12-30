@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend import engine  # noqa: E402
-from blocked_review import check_queue  # noqa: E402
+from blocked_review import check_queue, check_queue_for_resume  # noqa: E402
 from cleaning import run  # noqa: E402
 from test_v2 import HASH, Fixture  # noqa: E402
 
@@ -244,6 +244,192 @@ class ReviewedBlockedV2(unittest.TestCase):
         self.assertFalse(second_pin.exists())
         self.assertTrue(second.exists())
         self.assertEqual(json.loads(self.job_file.read_text())["state"], "BLOCKED")
+
+    def _write_canonical_import(self, app, fields):
+        body = "".join(f"{k}={fields[k]}\n" for k in sorted(fields)).encode("utf-8")
+        name = f"{app}-{hashlib.sha256(body).hexdigest()}.import"
+        path = self.queue / "events" / name
+        path.write_bytes(body)
+        return path
+
+    def test_resume_rejects_empty_incomplete_or_invalid_paths_in_import_event(self):
+        from unittest.mock import patch
+
+        journal = {
+            "id": "tx-resume-paths",
+            "groups": [
+                {
+                    "hashes": ["1" * 40],
+                    "nodes": [
+                        {
+                            "hashes": ["1" * 40],
+                            "aliases": [{"path": str(self.f.target), "role": "media"}],
+                            "links": [{"path": str(self.f.source)}],
+                            "media": [
+                                {
+                                    "app": "radarr",
+                                    "entity": 1,
+                                    "file": 10,
+                                    "native": str(self.f.target),
+                                    "path": str(self.f.target),
+                                }
+                            ],
+                            "guards": [],
+                        }
+                    ],
+                }
+            ],
+        }
+        cases = [
+            (
+                "both_paths_empty",
+                {
+                    "radarr_eventtype": "Download",
+                    "radarr_movie_id": "123",
+                    "radarr_moviefile_id": "456",
+                    "radarr_moviefile_path": "",
+                    "radarr_moviefile_sourcepath": "",
+                    "radarr_download_id": "2" * 40,
+                },
+            ),
+            (
+                "missing_sourcepath",
+                {
+                    "radarr_eventtype": "Download",
+                    "radarr_movie_id": "123",
+                    "radarr_moviefile_id": "456",
+                    "radarr_moviefile_path": "/movies/Other/Other.mkv",
+                    "radarr_download_id": "2" * 40,
+                },
+            ),
+            (
+                "missing_media_path",
+                {
+                    "radarr_eventtype": "Download",
+                    "radarr_movie_id": "123",
+                    "radarr_moviefile_id": "456",
+                    "radarr_moviefile_sourcepath": "/downloads/Other.mkv",
+                    "radarr_download_id": "2" * 40,
+                },
+            ),
+            (
+                "root_only_path",
+                {
+                    "radarr_eventtype": "Download",
+                    "radarr_movie_id": "123",
+                    "radarr_moviefile_id": "456",
+                    "radarr_moviefile_path": "/",
+                    "radarr_moviefile_sourcepath": "/downloads/Other.mkv",
+                    "radarr_download_id": "2" * 40,
+                },
+            ),
+        ]
+        for label, fields in cases:
+            with self.subTest(case=label):
+                event_file = self._write_canonical_import("radarr", fields)
+                try:
+                    with patch(
+                        "blocked_review._scan_queue",
+                        return_value={
+                            "queue": self.queue,
+                            "pending_jobs": [],
+                            "running_jobs": [],
+                            "unowned_events": [event_file],
+                        },
+                    ):
+                        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+                            check_queue_for_resume(self.f.config, journal, pending_disk_work=True)
+                    self.assertTrue(event_file.is_file())
+                finally:
+                    event_file.unlink(missing_ok=True)
+
+    def test_resume_sonarr_identity_distinguishes_series_and_episode_ids(self):
+        from unittest.mock import patch
+
+        journal = {
+            "id": "tx-sonarr-ids",
+            "groups": [
+                {
+                    "hashes": ["1" * 40],
+                    "nodes": [
+                        {
+                            "hashes": ["1" * 40],
+                            "aliases": [{"path": "/disk/TV/ShowA/S01E01.mkv", "role": "media"}],
+                            "links": [{"path": "/disk/Downloads/ShowA.S01E01.mkv"}],
+                            "media": [
+                                {
+                                    "app": "sonarr",
+                                    "entity": 42,  # episodeId
+                                    "file": 100,
+                                    "native": "/disk/TV/ShowA/S01E01.mkv",
+                                    "path": "/disk/TV/ShowA/S01E01.mkv",
+                                }
+                            ],
+                            "guards": [
+                                {
+                                    "path": "/state/pim/sonarr/state/guards/g.json",
+                                    "hash": "a" * 64,
+                                    "data": {
+                                        "app": "sonarr",
+                                        "entityId": 10,  # seriesId
+                                        "episodeIds": [42],
+                                        "fileId": 100,
+                                        "hashes": ["1" * 40],
+                                        "pin": "/disk/Pins/tv/.pim-seed-1.keep",
+                                        "nativePin": "/disk/Pins/tv/.pim-seed-1.keep",
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        def run_check(fields):
+            event_file = self._write_canonical_import("sonarr", fields)
+            try:
+                with patch(
+                    "blocked_review._scan_queue",
+                    return_value={
+                        "queue": self.queue,
+                        "pending_jobs": [],
+                        "running_jobs": [],
+                        "unowned_events": [event_file],
+                    },
+                ):
+                    check_queue_for_resume(self.f.config, journal, pending_disk_work=True)
+                self.assertTrue(event_file.is_file())
+            finally:
+                event_file.unlink(missing_ok=True)
+
+        base = {
+            "sonarr_eventtype": "Download",
+            "sonarr_series_id": "99",
+            "sonarr_series_title": "Other",
+            "sonarr_episodefile_id": "200",
+            "sonarr_episodefile_path": "/tv/Other/S01E01.mkv",
+            "sonarr_episodefile_sourcepath": "/downloads/Other.S01E01.mkv",
+            "sonarr_episodefile_episodeids": "500",
+            "sonarr_download_id": "2" * 40,
+            "sonarr_isupgrade": "False",
+        }
+        # Same episodeId=42 even with different series_id=99 -> MUST block.
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run_check({**base, "sonarr_episodefile_episodeids": "500,42"})
+        # Same series_id=10 even with different episodeId=500 -> MUST block.
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run_check({**base, "sonarr_series_id": "10"})
+        # Same episodefile_id=100 -> MUST block.
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run_check({**base, "sonarr_episodefile_id": "100"})
+        # Missing or empty episodefile_episodeids / episodefile_id -> MUST block.
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run_check({**base, "sonarr_episodefile_episodeids": ""})
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run_check({**base, "sonarr_episodefile_id": ""})
+        # Numerically equal series_id=42 != episodeId=42 when disjoint -> MUST pass.
+        run_check({**base, "sonarr_series_id": "42", "sonarr_episodefile_episodeids": "500"})
 
 
 if __name__ == "__main__":

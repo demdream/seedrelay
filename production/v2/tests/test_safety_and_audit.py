@@ -333,7 +333,7 @@ class AuditHardeningTests(unittest.TestCase):
         self.assertIn("dry_run=true", overview)
         self.assertIn("TOCTOU", overview)
         self.assertNotIn("NO-GO", overview)
-        self.assertEqual(tpl.findtext("Repository"), "ghcr.io/demdream/seedrelay:2.0.0-beta.1")
+        self.assertEqual(tpl.findtext("Repository"), "ghcr.io/demdream/seedrelay:2.0.0-beta.2")
 
         self.assertEqual(
             tpl.findtext("Support"),

@@ -1,8 +1,8 @@
-# SeedRelay V2 — Installation, Update, and Rollback Guide (`2.0.0-beta.1`)
+# SeedRelay V2 — Installation, Update, and Rollback Guide (`2.0.0-beta.2`)
 
-> **Beta Notice:** SeedRelay V2 (`2.0.0-beta.1`) is a single non-root container (`99:100`, `--read-only`, `--cap-drop=ALL`, no Docker socket). **Cleaner defaults to `dry_run=true` (audit/simulation)** and is **operational under validated controls** when `cleaner.enabled=true` and `cleaner.dry_run=false` with non-zero thresholds (qBittorrent deregistration `deleteFiles=false` with `.torrent` export + revalidated disk/pin/guard cleanup; residual TOCTOU concurrency and detection limits are explicitly documented in `docs/v2-cleaner-contract-20261203.md`). Always validate on isolated QA directories first — never point two PIM consumers at the same live queue.
+> **Beta Notice:** SeedRelay V2 (`2.0.0-beta.2`) is a single non-root container (`99:100`, `--read-only`, `--cap-drop=ALL`, no Docker socket). **Cleaner defaults to `dry_run=true` (audit/simulation)** and is **operational under validated controls** when `cleaner.enabled=true` and `cleaner.dry_run=false` with non-zero thresholds (qBittorrent deregistration `deleteFiles=false` with `.torrent` export + revalidated disk/pin/guard cleanup; residual TOCTOU concurrency and detection limits are explicitly documented in `docs/v2-cleaner-contract-20261203.md`). Always validate on isolated QA directories first — never point two PIM consumers at the same live queue.
 
-For full architecture, topology rules, and French operator documentation, see `docs/v2-deployment.md` and `docs/v2-portable-configuration.md`. `production/v2/seedrelay.xml` (`<Overview>`), `Dockerfile` (`org.opencontainers.image.version`), and `production/v2/package.py` (`VERSION`) all align on `2.0.0-beta.1` (the qualification report verifies this consistency).
+For full architecture, topology rules, and French operator documentation, see `docs/v2-deployment.md` and `docs/v2-portable-configuration.md`. `production/v2/seedrelay.xml` (`<Overview>`), `Dockerfile` (`org.opencontainers.image.version`), and `production/v2/package.py` (`VERSION`) all align on `2.0.0-beta.2` (the qualification report verifies this consistency).
 
 ## 1. Prerequisites
 

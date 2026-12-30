@@ -15,7 +15,7 @@ class PostImportDelivery(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("postimport_package", PACKAGE)
         package = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(package)
-        self.assertEqual(package.VERSION, "2.0.0-beta.1")
+        self.assertEqual(package.VERSION, "2.0.0-beta.2")
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "out"
             output.mkdir()

@@ -76,7 +76,7 @@ class Image(unittest.TestCase):
         ]
         startup = next((e for e in events if e.get("event") == "startup"), None)
         self.assertIsNotNone(startup)
-        self.assertEqual(startup["version"], "2.0.0-beta.1")
+        self.assertEqual(startup["version"], "2.0.0-beta.2")
         self.assertEqual(startup["api_connectivity"], "unverified")
         self.assertEqual(self.f.posts, [])
 

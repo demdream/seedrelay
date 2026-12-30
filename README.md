@@ -1,4 +1,4 @@
-# SeedRelay V2 (`2.0.0-beta.1`, Beta)
+# SeedRelay V2 (`2.0.0-beta.2`, Beta)
 
 Keep qBittorrent seeding active after Radarr/Sonarr import without duplicate storage.
 
@@ -21,7 +21,7 @@ Radarr / Sonarr -> durable import-hook -> persistent queue -> PIM (Node 24 LTS)
 
 - [Installation, Update, and Rollback Guide (English)](docs/ca/INSTALL-UPDATE-ROLLBACK.md)
 - [Community Applications (CA) Staging Dossier](docs/ca/README.md)
-- [Release Notes (`2.0.0-beta.1`)](docs/ca/RELEASE-NOTES-2.0.0-beta.1.md)
+- [Release Notes (`2.0.0-beta.2`)](docs/ca/RELEASE-NOTES-2.0.0-beta.2.md)
 - [V2 Deployment Guide](docs/v2-deployment.md)
 - [Portable Configuration](docs/v2-portable-configuration.md)
 - [Module Settings](docs/v2-module-settings.md)
@@ -36,7 +36,7 @@ Radarr / Sonarr -> durable import-hook -> persistent queue -> PIM (Node 24 LTS)
 ## Local Build & Packaging (`linux/amd64`)
 
 ```sh
-docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=1796250718 -t seedrelay:2.0.0-beta.1 .
+docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH=1796250718 -t seedrelay:2.0.0-beta.2 .
 python3 production/v2/package.py
 ```
 

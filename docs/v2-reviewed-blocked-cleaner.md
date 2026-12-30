@@ -1,6 +1,6 @@
 # SeedRelay V2 — revue contrôlée des jobs PIM `BLOCKED`
 
-Version : `2.0.0-beta.1`.
+Version : `2.0.0-beta.2`.
 
 ## Pourquoi cette adaptation est nécessaire
 

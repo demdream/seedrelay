@@ -25,9 +25,14 @@ on:
         description: 'Versioned beta tag (never latest until GA)'
         required: true
         type: string
-        default: '2.0.0-beta.1'
+        default: '2.0.0-beta.2'
       source_run_id:
         description: 'Optional prior stage-and-verify run ID to promote without rebuilding'
+        required: false
+        type: string
+        default: ''
+      source_sha:
+        description: 'Optional expected commit SHA when promoting source_run_id (defaults to current dispatch SHA)'
         required: false
         type: string
         default: ''
@@ -188,6 +193,19 @@ jobs:
             --entrypoint python3 "seedrelay:${IMAGE_TAG}" \
             -m unittest discover -s production/v2/tests -p test_image.py -v
 
+      - name: Verify the staged image archive and loaded identity before upload
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          SEEDRELAY_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker image inspect "seedrelay:${IMAGE_TAG}" > /tmp/seedrelay-v2-loaded.json
+          python3 production/v2/ci/verify_release_promotion.py verify-image \
+            --staged-dir /tmp \
+            --inspect-json /tmp/seedrelay-v2-loaded.json \
+            --expected-sha "$SEEDRELAY_COMMIT" \
+            --expected-version "$IMAGE_TAG"
+
       - name: Generate SPDX SBOM (best-effort)
         uses: anchore/sbom-action@v0
         continue-on-error: true
@@ -232,13 +250,17 @@ jobs:
 
   publish-ghcr:
     needs: [stage-and-verify]
-    if: ${{ always() && github.repository == 'demdream/seedrelay' && inputs.publish == true && (inputs.source_run_id != '' || needs.stage-and-verify.result == 'success') }}
+    if: ${{ always() && github.repository == 'demdream/seedrelay' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && inputs.publish == true && (inputs.source_run_id != '' || needs.stage-and-verify.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       packages: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download exact staged image archive (same run)
         if: ${{ inputs.source_run_id == '' }}
         uses: actions/download-artifact@v4
@@ -246,26 +268,52 @@ jobs:
           name: seedrelay-v2-staged-image
           path: /tmp/staged
 
-      - name: Download exact staged image archive (prior run promotion)
+      - name: Verify independent source run provenance and download exact staged image archive
         if: ${{ inputs.source_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
           REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
-          if ! printf '%s\n' "$SOURCE_RUN_ID" | grep -Eq '^[0-9]+$'; then
+          set -euo pipefail
+          if ! printf '%s\n' "$SOURCE_RUN_ID" | grep -Eq '^[1-9][0-9]*$'; then
             echo "Invalid SOURCE_RUN_ID" >&2
             exit 1
           fi
+          expected_sha="${SOURCE_SHA:-$GITHUB_SHA}"
+          if ! printf '%s\n' "$expected_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "Invalid expected commit SHA" >&2
+            exit 1
+          fi
+          gh api "repos/${REPO}/actions/runs/${SOURCE_RUN_ID}" > /tmp/source-run.json
+          gh api "repos/${REPO}/actions/runs/${SOURCE_RUN_ID}/jobs?per_page=100" > /tmp/source-jobs.json
+          gh api "repos/${REPO}/actions/runs/${SOURCE_RUN_ID}/artifacts?per_page=100" > /tmp/source-artifacts.json
+          python3 production/v2/ci/verify_release_promotion.py verify-run \
+            --run-json /tmp/source-run.json \
+            --jobs-json /tmp/source-jobs.json \
+            --artifacts-json /tmp/source-artifacts.json \
+            --source-run-id "$SOURCE_RUN_ID" \
+            --current-run-id "$CURRENT_RUN_ID" \
+            --expected-repo "$REPO" \
+            --expected-ref "$REF" \
+            --expected-sha "$expected_sha"
           mkdir -p /tmp/staged
           gh run download "$SOURCE_RUN_ID" -R "$REPO" -n seedrelay-v2-staged-image -D /tmp/staged
 
-      - name: Verify checksum, load exact staged image, and validate config Image ID
+      - name: Verify checksum, load exact staged image, and validate config Image ID & OCI provenance
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           if [ "$REPO" != "demdream/seedrelay" ]; then
             echo "Refusing repository $REPO" >&2
             exit 1
@@ -281,6 +329,15 @@ jobs:
             echo "Invalid IMAGE_TAG" >&2
             exit 1
           fi
+          if [ -n "$SOURCE_RUN_ID" ]; then
+            expected_sha="${SOURCE_SHA:-$GITHUB_SHA}"
+          else
+            if [ -n "$SOURCE_SHA" ] && [ "$SOURCE_SHA" != "$GITHUB_SHA" ]; then
+              echo "SOURCE_SHA cannot override GITHUB_SHA without source_run_id" >&2
+              exit 1
+            fi
+            expected_sha="$GITHUB_SHA"
+          fi
           (cd /tmp/staged && sha256sum -c seedrelay-v2-amd64.tar.sha256)
           docker load -i /tmp/staged/seedrelay-v2-amd64.tar
           expected_id="$(tr -d '[:space:]' < /tmp/staged/seedrelay-v2-amd64.image-id)"
@@ -289,6 +346,17 @@ jobs:
             echo "Image ID mismatch: loaded=$loaded_id expected=$expected_id" >&2
             exit 1
           fi
+          revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "seedrelay:${IMAGE_TAG}")"
+          if [ "$revision" != "$expected_sha" ]; then
+            echo "OCI revision mismatch: revision=$revision expected=$expected_sha" >&2
+            exit 1
+          fi
+          docker image inspect "seedrelay:${IMAGE_TAG}" > /tmp/loaded-image.json
+          python3 production/v2/ci/verify_release_promotion.py verify-image \
+            --staged-dir /tmp/staged \
+            --inspect-json /tmp/loaded-image.json \
+            --expected-sha "$expected_sha" \
+            --expected-version "$IMAGE_TAG"
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@v3

@@ -512,14 +512,350 @@ class CleanerV2OperationalTests(unittest.TestCase):
         self.assertFalse(pin.exists())
         self.assertEqual(engine.read(guard)["status"], "retired")
 
-        # Drain PIM queue and resume idempotently: no second DELETE, archive + commit succeed.
-        event_path.unlink()
+        # Resume idempotently without deleting the pending PIM event.
+        # No second DELETE; archive and commit succeed.
+        self.assertTrue(event_path.exists())
         posts_before = len(self.f.posts)
         resumed = run(self.f.backend(), "resume")
         self.assertEqual(resumed["mode"], "completed")
         self.assertEqual(len(self.f.posts), posts_before)
+        self.assertTrue(event_path.exists())
         self.assertEqual(engine.read(jp)["phase"], "done")
         self.assertEqual(engine.read(archive)["phase"], "done")
+        self.assertEqual(engine.sig(self.f.target), before_media)
+
+    def _make_radarr_import_event(self, movie_id, file_id, movie_path, source_path, dl_hash):
+        raw = (
+            "radarr_eventtype=Download\n"
+            f"radarr_movie_id={movie_id}\n"
+            f"radarr_moviefile_id={file_id}\n"
+            f"radarr_moviefile_path={movie_path}\n"
+            f"radarr_moviefile_sourcepath={source_path}\n"
+            f"radarr_download_id={dl_hash}\n"
+        ).encode()
+        import hashlib
+
+        name = f"radarr-{hashlib.sha256(raw).hexdigest()}.import"
+        event_path = Path(self.f.config["state"]) / "queue/events" / name
+        event_path.write_bytes(raw)
+        return event_path
+
+    def _add_second_radarr_movie_for_pim(self, dl_hash="d" * 40):
+        other_media = self.f.media / "Other.Movie.2024.mkv"
+        other_media.write_bytes(b"other-synthetic-movie-bytes")
+        other_dl = self.f.download / "Other.Movie.2024.mkv"
+        other_dl.write_bytes(other_media.read_bytes())
+        self.f.movies.append(
+            {
+                "id": 2,
+                "path": "/movies",
+                "hasFile": True,
+                "movieFile": {
+                    "id": 20,
+                    "path": "/movies/Other.Movie.2024.mkv",
+                    "relativePath": "Other.Movie.2024.mkv",
+                    "size": other_media.stat().st_size,
+                },
+            }
+        )
+        other_torrent = copy.deepcopy(self.f.ts[0])
+        other_torrent.update(
+            hash=dl_hash,
+            name="Other.Movie.2024",
+            content_path=str(other_dl),
+            ratio=0.1,
+            seeding_time=60,
+            files=[
+                {
+                    "index": 0,
+                    "name": "Other.Movie.2024.mkv",
+                    "size": other_media.stat().st_size,
+                    "priority": 1,
+                    "progress": 1,
+                }
+            ],
+        )
+        self.f.ts.append(other_torrent)
+        return other_media, other_dl, dl_hash
+
+    def test_h1_unrelated_import_during_filesystem_stage_reconciles_via_resume_then_pim_runs_once(
+        self,
+    ):
+        from unittest.mock import patch
+
+        pin, guard = self.f.pin()
+        before_media = engine.sig(self.f.target)
+        other_media, other_dl, other_hash = self._add_second_radarr_movie_for_pim()
+        self.f.config["pim_enabled"] = True
+        self.f.save()
+        service.prepare(self.f.config)
+
+        # Simulate an unrelated Arr import right after qBit DELETE, before disk unlink.
+        original_remaining = engine.remaining_references
+        injected = False
+        event_path = None
+
+        def arr_import_after_api_stage(t, j):
+            nonlocal injected, event_path
+            original_remaining(t, j)
+            if not injected:
+                injected = True
+                event_path = self._make_radarr_import_event(
+                    2,
+                    20,
+                    "/movies/Other.Movie.2024.mkv",
+                    "/downloads/Other.Movie.2024.mkv",
+                    other_hash,
+                )
+
+        engine.remaining_references = arr_import_after_api_stage
+        try:
+            with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+                run(self.f.backend(), True)
+        finally:
+            engine.remaining_references = original_remaining
+
+        self.assertTrue(injected)
+        self.assertIsNotNone(event_path)
+        self.assertTrue(event_path.is_file())
+        jp = Path(self.f.config["state"]) / "cleaner/transaction.json"
+        self.assertEqual(engine.read(jp)["phase"], "torrents_removed")
+        self.assertTrue(pin.exists())
+        self.assertTrue(self.f.source.is_symlink())
+
+        # `serve` must fail closed while Cleaner journal is open.
+        with (
+            patch.object(service, "verify_image"),
+            patch.object(sys, "argv", ["service.py", "serve", "--config", str(self.f.filename)]),
+        ):
+            with self.assertRaisesRegex(service.Block, "CLEANER_RECOVERY_REQUIRED"):
+                service.main()
+
+        # Explicit CLI resume reconciles Cleaner without deleting the .import event.
+        posts_before = len(self.f.posts)
+        with (
+            patch.object(service, "verify_image"),
+            patch.object(sys, "argv", ["service.py", "resume", "--config", str(self.f.filename)]),
+        ):
+            service.main()
+
+        self.assertEqual(len(self.f.posts), posts_before)
+        self.assertEqual(engine.read(jp)["phase"], "done")
+        self.assertFalse(pin.exists())
+        self.assertFalse(self.f.source.exists())
+        self.assertEqual(engine.read(guard)["status"], "retired")
+        self.assertEqual(engine.sig(self.f.target), before_media)
+        self.assertTrue(event_path.is_file())
+
+        # Once Cleaner journal is closed, PIM processes the preserved .import event exactly once.
+        with service.lock(self.f.config["state"]) as fd:
+            first_tick = service.tick(self.f.config, self.f.filename, fd)
+            second_tick = service.tick(self.f.config, self.f.filename, fd)
+        self.assertEqual(first_tick["status"], "DONE")
+        self.assertEqual(second_tick["status"], "IDLE")
+        self.assertTrue(other_dl.is_symlink())
+        self.assertEqual(other_media.stat().st_nlink, 2)
+
+    def test_h1_import_before_delete_rolls_back_on_resume_then_pim_runs_once(self):
+        self.f.pin()
+        other_media, other_dl, other_hash = self._add_second_radarr_movie_for_pim()
+        self.f.config["pim_enabled"] = True
+        self.f.save()
+        service.prepare(self.f.config)
+
+        event_path = None
+
+        def arr_import_on_stop():
+            nonlocal event_path
+            event_path = self._make_radarr_import_event(
+                2, 20, "/movies/Other.Movie.2024.mkv", "/downloads/Other.Movie.2024.mkv", other_hash
+            )
+
+        self.f.on_stop = arr_import_on_stop
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run(self.f.backend(), True)
+
+        self.assertFalse(any(p.endswith("/delete") for p, _ in self.f.posts))
+        jp = Path(self.f.config["state"]) / "cleaner/transaction.json"
+        self.assertEqual(engine.read(jp)["phase"], "prepared")
+        self.assertTrue(event_path.is_file())
+
+        # Explicit resume rolls back the un-deleted prepared tx and restarts stopped torrent.
+        resumed = run(self.f.backend(), "resume")
+        self.assertEqual(resumed["mode"], "rolled_back")
+        self.assertEqual(resumed["removed_torrents"], 0)
+        self.assertEqual(engine.read(jp)["phase"], "done")
+        self.assertFalse(any(p.endswith("/delete") for p, _ in self.f.posts))
+        self.assertTrue(any(p.endswith("/start") for p, _ in self.f.posts))
+        self.assertEqual(self.f.ts[0]["state"], "stalledUP")
+        self.assertTrue(event_path.is_file())
+
+        # PIM then processes the event exactly once.
+        with service.lock(self.f.config["state"]) as fd:
+            self.assertEqual(service.tick(self.f.config, self.f.filename, fd)["status"], "DONE")
+            self.assertEqual(service.tick(self.f.config, self.f.filename, fd)["status"], "IDLE")
+        self.assertTrue(other_dl.is_symlink())
+        self.assertEqual(other_media.stat().st_nlink, 2)
+
+    def test_h1_conflicting_import_for_open_journal_stays_fail_closed_on_resume(self):
+        pin, guard = self.f.pin()
+        original_remaining = engine.remaining_references
+        injected = False
+
+        def conflicting_import_after_api(t, j):
+            nonlocal injected
+            original_remaining(t, j)
+            if not injected:
+                injected = True
+                self._make_radarr_import_event(
+                    1, 10, "/movies/movie.mkv", "/downloads/movie.mkv", HASH
+                )
+
+        engine.remaining_references = conflicting_import_after_api
+        try:
+            with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+                run(self.f.backend(), True)
+        finally:
+            engine.remaining_references = original_remaining
+
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run(self.f.backend(), "resume")
+        self.assertTrue(pin.exists())
+        self.assertTrue(self.f.source.is_symlink())
+        self.assertEqual(engine.read(guard)["status"], "ready")
+
+    def test_h1_empty_or_unmapped_import_paths_fail_closed_on_resume(self):
+        pin, guard = self.f.pin()
+        original_remaining = engine.remaining_references
+        injected = False
+        event_path = None
+
+        def inject_empty_path_import(t, j):
+            nonlocal injected, event_path
+            original_remaining(t, j)
+            if not injected:
+                injected = True
+                event_path = self._make_radarr_import_event(2, 20, "", "", "d" * 40)
+
+        engine.remaining_references = inject_empty_path_import
+        try:
+            with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+                run(self.f.backend(), True)
+        finally:
+            engine.remaining_references = original_remaining
+
+        self.assertTrue(event_path.is_file())
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run(self.f.backend(), "resume")
+        self.assertTrue(pin.exists())
+        self.assertTrue(self.f.source.is_symlink())
+        self.assertEqual(engine.read(guard)["status"], "ready")
+        self.assertTrue(event_path.is_file())
+
+        # Replace with unmapped media path -> still fails closed on resume without unlinking.
+        event_path.unlink()
+        unmapped_event = self._make_radarr_import_event(
+            2, 20, "/outside/Other.Movie.2024.mkv", "/downloads/Other.Movie.2024.mkv", "d" * 40
+        )
+        with self.assertRaisesRegex(engine.Block, "PIM_IMPORT_PENDING"):
+            run(self.f.backend(), "resume")
+        self.assertTrue(pin.exists())
+        self.assertTrue(self.f.source.is_symlink())
+        self.assertEqual(engine.read(guard)["status"], "ready")
+        self.assertTrue(unmapped_event.is_file())
+
+    def test_h2_chained_symlinks_block_conservatively_before_any_mutation(self):
+        # a.mkv -> pin, b.mkv -> a.mkv (alphabetical unlink order would break b.mkv)
+        pin, guard = self.f.pin()
+        before_media = engine.sig(self.f.target)
+        link_a = self.f.download / "a.mkv"
+        self.f.source.rename(link_a)
+        self.f.ts[0]["content_path"] = str(link_a)
+        self.f.ts[0]["files"][0]["name"] = "a.mkv"
+
+        link_b = self.f.download / "b.mkv"
+        link_b.symlink_to("a.mkv")
+        torrent_b = copy.deepcopy(self.f.ts[0])
+        torrent_b["hash"] = "c" * 40
+        torrent_b["content_path"] = str(link_b)
+        torrent_b["files"][0]["name"] = "b.mkv"
+        self.f.ts.append(torrent_b)
+
+        report = run(self.f.backend(), True)
+        self.assertEqual(report["mode"], "audit")
+        self.assertEqual(report["selected"], 0)
+        self.assertEqual(len(report["groups"]), 1)
+        self.assertIn("SYMLINK_CHAIN_UNSUPPORTED", report["groups"][0]["reasons"])
+        self.assertEqual(self.f.posts, [])
+        self.assertTrue(link_a.is_symlink())
+        self.assertTrue(link_b.is_symlink())
+        self.assertTrue(pin.exists())
+        self.assertEqual(engine.read(guard)["status"], "ready")
+        self.assertEqual(engine.sig(self.f.target), before_media)
+
+    def test_h2_independent_symlinks_to_same_pin_remain_eligible(self):
+        pin, guard = self.f.pin()
+        before_media = engine.sig(self.f.target)
+        link_b = self.f.download / "z-cross.mkv"
+        link_b.symlink_to(pin)
+        torrent_b = copy.deepcopy(self.f.ts[0])
+        torrent_b["hash"] = "c" * 40
+        torrent_b["content_path"] = str(link_b)
+        torrent_b["files"][0]["name"] = "z-cross.mkv"
+        self.f.ts.append(torrent_b)
+
+        result = run(self.f.backend(), True)
+        self.assertEqual(result["mode"], "completed")
+        self.assertEqual(result["removed_torrents"], 2)
+        self.assertFalse(self.f.source.exists())
+        self.assertFalse(link_b.exists())
+        self.assertFalse(pin.exists())
+        self.assertEqual(engine.read(guard)["status"], "retired")
+        self.assertEqual(engine.sig(self.f.target), before_media)
+
+    def test_h3_partial_or_maltyped_qbit_metadata_fails_closed_while_empty_valid_accepted(self):
+        pin, guard = self.f.pin()
+        before_media = engine.sig(self.f.target)
+
+        # Valid empty strings for category and tags are accepted in audit and apply.
+        self.f.ts[0]["category"] = ""
+        self.f.ts[0]["tags"] = ""
+        audit = run(self.f.backend(), False)
+        self.assertEqual(audit["selected"], 1)
+
+        invalid_mutations = [
+            ("missing_tags", lambda t: t.pop("tags")),
+            ("missing_category", lambda t: t.pop("category")),
+            ("none_tags", lambda t: t.__setitem__("tags", None)),
+            ("none_category", lambda t: t.__setitem__("category", None)),
+            ("list_tags", lambda t: t.__setitem__("tags", ["keep"])),
+            ("int_category", lambda t: t.__setitem__("category", 123)),
+            ("bool_progress", lambda t: t.__setitem__("progress", True)),
+            ("str_ratio", lambda t: t.__setitem__("ratio", "2.0")),
+            ("missing_save_path", lambda t: t.pop("save_path")),
+            ("bad_file_entry", lambda t: t.__setitem__("files", [{"name": "", "size": 10}])),
+        ]
+        for label, mutate in invalid_mutations:
+            with self.subTest(case=label):
+                saved = copy.deepcopy(self.f.ts[0])
+                try:
+                    mutate(self.f.ts[0])
+                    with self.assertRaises(engine.Block):
+                        run(self.f.backend(), True)
+                    self.assertEqual(self.f.posts, [])
+                    self.assertTrue(pin.exists())
+                    self.assertTrue(self.f.source.is_symlink())
+                    self.assertEqual(engine.read(guard)["status"], "ready")
+                    self.assertEqual(engine.sig(self.f.target), before_media)
+                finally:
+                    self.f.ts[0] = saved
+
+        # Partial metadata arriving after stop must fail closed before /delete.
+        self.f.on_stop = lambda: self.f.ts[0].pop("tags")
+        with self.assertRaisesRegex(engine.Block, "TORRENT_METADATA_INVALID"):
+            run(self.f.backend(), True)
+        self.assertFalse(any(p.endswith("/delete") for p, _ in self.f.posts))
+        self.assertTrue(pin.exists())
         self.assertEqual(engine.sig(self.f.target), before_media)
 
     def test_crash_at_archive_and_commit_boundaries_resumes_idempotently(self):

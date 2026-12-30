@@ -1,6 +1,6 @@
 # SeedRelay V2 — installation isolée, mise à jour et rollback
 
-Version candidate `2.0.0-beta.1`. **Cleaner V2 est en `dry_run=true` par défaut.**
+Version candidate `2.0.0-beta.2`. **Cleaner V2 est en `dry_run=true` par défaut.**
 La rotation Docker `json-file` (`10m` × `3`) est déclarée dans `production/v2/compose.yml` et `production/v2/seedrelay.xml` sans modification globale du démon Docker.
 La rétention `/state` (30j journaux PIM / JSONL bornés, 90j rapports Cleaner quotidiens `/state/cleaner/reports/`, 90j `notifications/sent/` avec `receipts.json` anti-rejeu) ignore les fichiers inconnus, vérifie symlinks/ownership et ne purge aucun historique existant au premier déploiement.
 Lorsque `cleaner.enabled=true` et `cleaner.dry_run=false` avec seuils non nuls,

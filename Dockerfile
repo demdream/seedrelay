@@ -27,11 +27,11 @@ RUN python3 /opt/seedrelay/v2/manifest.py /opt/seedrelay \
 ARG SEEDRELAY_COMMIT=unknown
 LABEL org.opencontainers.image.title="SeedRelay V2 (beta)" \
       org.opencontainers.image.description="Single non-root container for PIM and Cleaner V2 (dry-run by default; qBit deregistration deleteFiles=false and revalidated disk/pin/guard cleanup under explicit residual TOCTOU limits)." \
-      org.opencontainers.image.version="2.0.0-beta.1" \
+      org.opencontainers.image.version="2.0.0-beta.2" \
       org.opencontainers.image.source="https://github.com/demdream/seedrelay" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.revision="${SEEDRELAY_COMMIT}"
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 SEEDRELAY_CONFIG_FILE=/config/config.json SEEDRELAY_VERSION="2.0.0-beta.1" SEEDRELAY_COMMIT="${SEEDRELAY_COMMIT}"
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 SEEDRELAY_CONFIG_FILE=/config/config.json SEEDRELAY_VERSION="2.0.0-beta.2" SEEDRELAY_COMMIT="${SEEDRELAY_COMMIT}"
 USER 99:100
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["python3", "/opt/seedrelay/v2/service.py"]

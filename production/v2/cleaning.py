@@ -8,11 +8,15 @@ disappearance, inode replacement, late cross-seed) are explicitly accepted under
 these business controls; no zero-risk claim is made.
 """
 
+import math
 import os
+import re
 import time
 
 from backend import engine
-from blocked_review import check_queue
+from blocked_review import check_queue, check_queue_for_resume
+from configuration import Block as ConfigBlock
+from configuration import absolute
 
 
 class ExternalExclusionContract:
@@ -39,6 +43,48 @@ def _verify_exclusion(exclusion, stage):
 # Counters and upload states are deliberately excluded. File identity, paths,
 # categories/exclusions, completeness and every file remain in the observation.
 def torrent_key(t):
+    engine.check(isinstance(t, dict), "TORRENT_METADATA_INVALID")
+    h = t.get("hash")
+    engine.check(
+        isinstance(h, str) and re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", h) is not None,
+        "TORRENT_IDENTITY",
+    )
+    engine.check(
+        type(t.get("save_path")) is str
+        and bool(t["save_path"])
+        and type(t.get("state")) is str
+        and bool(t["state"])
+        and type(t.get("category")) is str
+        and type(t.get("tags")) is str
+        and type(t.get("progress")) in (int, float)
+        and math.isfinite(t["progress"]),
+        "TORRENT_METADATA_INVALID",
+    )
+    if t.get("content_path") is not None:
+        engine.check(type(t["content_path"]) is str, "TORRENT_METADATA_INVALID")
+    for k in ("size", "total_size"):
+        if t.get(k) is not None:
+            engine.check(type(t[k]) is int and t[k] >= 0, "TORRENT_METADATA_INVALID")
+    files = t.get("files")
+    engine.check(type(files) is list and bool(files), "TORRENT_FILES")
+    for f in files:
+        engine.check(
+            isinstance(f, dict)
+            and type(f.get("name")) is str
+            and bool(f["name"])
+            and type(f.get("size")) is int
+            and f["size"] >= 0,
+            "TORRENT_FILES",
+        )
+        if f.get("index") is not None:
+            engine.check(type(f["index"]) is int and f["index"] >= 0, "TORRENT_METADATA_INVALID")
+        if f.get("priority") is not None:
+            engine.check(type(f["priority"]) is int, "TORRENT_METADATA_INVALID")
+        if f.get("progress") is not None:
+            engine.check(
+                type(f["progress"]) in (int, float) and math.isfinite(f["progress"]),
+                "TORRENT_METADATA_INVALID",
+            )
     return {
         key: t.get(key)
         for key in (
@@ -55,23 +101,129 @@ def torrent_key(t):
         "files": sorted(
             [
                 {k: f.get(k) for k in ("index", "name", "size", "progress", "priority")}
-                for f in t["files"]
+                for f in files
             ],
             key=lambda f: (f["name"], f.get("index") or 0),
         )
     }
 
 
+def _strict_subpath(path, root):
+    return engine.inside(path, root) and path.rstrip("/") != root.rstrip("/")
+
+
+def _expand_import_paths(t, app, raw_path, kind="source"):
+    try:
+        safe_raw = absolute(raw_path)
+    except ConfigBlock:
+        return set()
+    candidates = set()
+    if kind == "media":
+        maps = t.maps(app)
+        if any(_strict_subpath(safe_raw, src) for src, _ in maps):
+            try:
+                candidates.add(t.translate(safe_raw, maps))
+            except engine.Block:
+                return set()
+        else:
+            media_roots = [*t.pc.get("mediaRoots", ()), *t.config.get("native_roots", ())]
+            if any(_strict_subpath(safe_raw, root) for root in media_roots):
+                candidates.add(safe_raw)
+    else:
+        for maps in (t.maps("qbittorrent"), t.maps(app)):
+            if any(_strict_subpath(safe_raw, src) for src, _ in maps):
+                try:
+                    candidates.add(t.translate(safe_raw, maps))
+                except engine.Block:
+                    return set()
+        if not candidates and _strict_subpath(safe_raw, "/downloads"):
+            downloads_root = t.pc.get("downloadsRoot", "")
+            if downloads_root:
+                candidates.add(downloads_root.rstrip("/") + safe_raw[len("/downloads") :])
+        if not candidates:
+            known_roots = [t.pc.get("downloadsRoot", ""), *t.config.get("native_roots", ())]
+            if any(root and _strict_subpath(safe_raw, root) for root in known_roots):
+                candidates.add(safe_raw)
+    if not candidates:
+        return set()
+    expanded = set(candidates)
+    topology = list(t.topology())
+    for item in candidates:
+        matches = [(logical, roots) for logical, roots in topology if engine.inside(item, logical)]
+        if matches:
+            longest = max(len(logical) for logical, _ in matches)
+            for logical, roots in matches:
+                if len(logical) == longest:
+                    suffix = item[len(logical) :]
+                    for root in roots:
+                        expanded.add(os.path.normpath(root + suffix))
+    return expanded
+
+
+def _pending_disk_work(j):
+    if j.get("unlink_intent") is not None:
+        return True
+    unlinked = set(j.get("unlinked") or ())
+    for group in j.get("groups") or ():
+        for node in group.get("nodes") or ():
+            for path, _ in engine.unlink_entries(node):
+                if path not in unlinked:
+                    return True
+            for guard in node.get("guards") or ():
+                try:
+                    data = engine.read(guard["path"])
+                except (OSError, ValueError, TypeError, engine.Block):
+                    return True
+                if data.get("retiredBy") != j["id"] or data.get("status") != "retired":
+                    return True
+    return False
+
+
+def _verify_scoped_arr(j, snap):
+    for group in j["groups"]:
+        for node in group["nodes"]:
+            for media in node["media"]:
+                app = media["app"]
+                entity = media["entity"]
+                expected_rows = [r for r in j["db"].get(app, []) if r["entity"] == entity]
+                actual_rows = [r for r in snap["db"].get(app, []) if r["entity"] == entity]
+                engine.check(actual_rows == expected_rows and bool(actual_rows), "ARR_CHANGED")
+            if node["proof"] == "superseded":
+                for guard in node["guards"]:
+                    gd = guard["data"]
+                    app = gd["app"]
+                    ids = gd["episodeIds"] if app == "sonarr" else [gd["entityId"]]
+                    replacements = [r for r in snap["db"].get(app, []) if r["entity"] in ids]
+                    engine.check(
+                        bool(ids)
+                        and len(replacements) == len(ids)
+                        and all(r["file"] != gd["fileId"] for r in replacements),
+                        "ARR_CHANGED",
+                    )
+
+
 class Revalidator:
-    def __init__(self, backend, exclusion=None):
+    def __init__(self, backend, exclusion=None, *, resume_scope=False, pending_disk_work=True):
         self.t = backend
         self.exclusion = exclusion
+        self.resume_scope = resume_scope
+        self.pending_disk_work = pending_disk_work
 
     def __call__(self, j):
         if self.exclusion is not None:
             _verify_exclusion(self.exclusion, "revalidate")
         t = self.t
-        check_queue(t.config)
+        if self.resume_scope:
+            check_queue_for_resume(
+                t.config,
+                j,
+                pending_disk_work=self.pending_disk_work,
+                path_expander=lambda app, raw_path, kind="source": _expand_import_paths(
+                    t, app, raw_path, kind
+                ),
+            )
+        else:
+            check_queue(t.config)
         engine.check(engine.digest(t.config) == j["config"], "CONFIG_CHANGED")
         snap = t.scan()
         expected_guards = {
@@ -91,14 +243,24 @@ class Revalidator:
                 expected_removal and engine.digest(engine.read(guard["path"])) == guard["hash"],
                 "REFERENCE_GRAPH_INCOMPLETE",
             )
-        engine.check(snap["db"] == j["db"], "ARR_CHANGED")
+        if self.resume_scope:
+            _verify_scoped_arr(j, snap)
+        else:
+            engine.check(snap["db"] == j["db"], "ARR_CHANGED")
         expected = {x["hash"]: x for x in j["torrent_keys"] if x["hash"] not in j["removed"]}
         actual = {x["hash"]: torrent_key(x) for x in snap["torrents"]}
         # Lost DELETE response can only reconcile to absence; never retry POST.
         intent = j.get("delete_intent")
         if intent and intent not in actual:
             expected.pop(intent, None)
-        engine.check(actual == expected, "QBIT_STRUCTURE_CHANGED")
+        if self.resume_scope:
+            engine.check(not (set(j["removed"]) & set(actual)), "QBIT_STRUCTURE_CHANGED")
+            engine.check(
+                all(actual.get(h) == item for h, item in expected.items()),
+                "QBIT_STRUCTURE_CHANGED",
+            )
+        else:
+            engine.check(actual == expected, "QBIT_STRUCTURE_CHANGED")
         gone = set(j["unlinked"])
         if j.get("unlink_intent") and not os.path.lexists(j["unlink_intent"]):
             gone.add(j["unlink_intent"])
@@ -181,6 +343,57 @@ def run_disk_cleanup(t, j, jp, verify, *, exclusion=None, finalize=True):
     )
 
 
+def _reconcile_delete_intent_for_resume(t, j, jp):
+    intent = j.get("delete_intent")
+    if not intent:
+        return
+    present = any(x["hash"] == intent for x in engine.torrent_info(t))
+    engine.check(not present, "DELETE_OUTCOME_REQUIRES_REVIEW")
+    if intent not in j["removed"]:
+        j["removed"].append(intent)
+    j["delete_intent"] = None
+    group_hashes = {h for g in j["groups"] for h in g["hashes"]}
+    if group_hashes.issubset(set(j["removed"])):
+        j["phase"] = "torrents_removed"
+    engine.durable(jp, j)
+
+
+def _can_rollback_prepared(j):
+    return (
+        j.get("phase") == "prepared"
+        and not j.get("removed")
+        and not j.get("delete_intent")
+        and not j.get("unlinked")
+        and not j.get("unlink_intent")
+    )
+
+
+def _rollback_prepared(t, j, jp, reason, start):
+    live = {x["hash"]: x for x in engine.torrent_info(t)}
+    for h, orig_state in (j.get("original_states") or {}).items():
+        if orig_state not in ("stoppedUP", "pausedUP") and h in live:
+            if live[h].get("state") in ("stoppedUP", "pausedUP"):
+                t.mutation("torrents/start", h)
+    rolled_back = dict(j, phase="rolled-back", rollback_reason=reason)
+    archive = t.state / "transactions" / (j["id"] + ".json")
+    engine.durable(archive, rolled_back)
+    j["phase"] = "done"
+    j["outcome"] = "rolled-back"
+    j["rollback_reason"] = reason
+    engine.durable(jp, j)
+    return {
+        "mode": "rolled_back",
+        "qbit_deregistration": "rolled_back",
+        "disk_cleanup": "none",
+        "groups": 1,
+        "removed_torrents": 0,
+        "removed_names": [],
+        "removed_entries": 0,
+        "requests": t.requests,
+        "seconds": time.monotonic() - start,
+    }
+
+
 def run(t, apply=False, *, exclusion=None):
     start = time.monotonic()
     t.deadline = start + t.c["scan_seconds"] * 10
@@ -245,7 +458,35 @@ def run(t, apply=False, *, exclusion=None):
     engine.check(t.c["enabled"] and not t.c["dry_run"], "DESTRUCTIVE_GATE_CLOSED")
     if exclusion is not None:
         _verify_exclusion(exclusion, "pre_api")
-    verify = Revalidator(t, exclusion=exclusion)
+    if apply == "resume" and j["phase"] == "prepared":
+        if j.get("delete_intent"):
+            _reconcile_delete_intent_for_resume(t, j, jp)
+        if j["phase"] == "prepared":
+            verify = Revalidator(t, exclusion=exclusion)
+            try:
+                verify(j)
+            except engine.Block as error:
+                if _can_rollback_prepared(j) and str(error) in (
+                    "PIM_IMPORT_PENDING",
+                    "PIM_QUEUE_NOT_DRAINED",
+                    "ARR_CHANGED",
+                    "QBIT_STRUCTURE_CHANGED",
+                ):
+                    return _rollback_prepared(t, j, jp, str(error), start)
+                raise
+    if apply == "resume" and j["phase"] == "torrents_removed":
+        engine.check(not j.get("delete_intent"), "UNRESOLVED_DELETE_INTENT")
+        group_hashes = {h for g in j["groups"] for h in g["hashes"]}
+        engine.check(group_hashes.issubset(set(j["removed"])), "UNRESOLVED_DELETE_INTENT")
+        pending_work = _pending_disk_work(j)
+        verify = Revalidator(
+            t,
+            exclusion=exclusion,
+            resume_scope=True,
+            pending_disk_work=pending_work,
+        )
+    else:
+        verify = Revalidator(t, exclusion=exclusion)
     verify(j)
     if j["phase"] == "prepared":
         engine.api_stage(t, j, jp, revalidate=verify)
