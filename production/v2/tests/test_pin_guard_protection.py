@@ -1,7 +1,6 @@
 """M1 regression tests: pins without a unique, valid, compatible guard must never be deleted."""
 
 import copy
-import json
 import os
 import sys
 import tempfile
@@ -197,11 +196,11 @@ class PinGuardProtectionTests(unittest.TestCase):
             "owners": {HASH: [node["key"]]},
             "errors": [],
         }
-        cfg = json.loads((ROOT / "production/config/cleaner.example.json").read_text())
+        cfg = copy.deepcopy(self.f.backend().c)
         cfg.update(enabled=True, dry_run=False, native_roots=[str(self.f.root / "disk")])
         groups = engine.plans(snap, cfg)
         self.assertEqual(len(groups), 1)
-        self.assertTrue(groups[0]["reasons"], groups[0])
+        self.assertIn("PIN_GUARD_MISSING", groups[0]["reasons"])
         self.assertEqual(engine.eligible_groups(groups, cfg), [])
 
         # Direct filesystem_stage / api_stage must also fail closed before any POST or unlink.
